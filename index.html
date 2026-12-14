@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html>
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+	<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@2.0.0-beta.5/dist/leaflet.css">
+	<title>MapMania</title>
+	<script type="importmap">
+		{"imports": {"leaflet": "https://cdn.jsdelivr.net/npm/leaflet@2.0.0-beta.5/dist/leaflet.js"}}
+	</script>
+	<style>
+		/* ===== THEME: change these to restyle the whole game ===== */
+		:root {
+			--bg:            #0b1020;
+			--panel-bg:      rgba(15, 22, 41, 0.72);
+			--panel-border:  rgba(255, 255, 255, 0.10);
+			--text:          #e8ecf5;
+			--text-dim:      #8f9bb8;
+			--accent:        #ff5a5f;                 /* range circle, guess pin, red line, buttons */
+			--correct:       #3ddc97;                 /* the real destination and green line */
+			--start:         #7aa7ff;                 /* the take-off airport pin and pin-check ring */
+			--side-a:        #4da3ff;                 /* line picker: first side (north / east / chosen continent) */
+			--side-b:        #ff9f43;                 /* line picker: other side */
+			--accent-text:   #ffffff;
+			--radius:        14px;
+			--blur:          12px;
+			--vignette:      0.55;
+			--font:          'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+			--title-font:    Georgia, 'Times New Roman', serif;
+		}
+
+		[hidden] { display: none !important; }
+
+		html, body {
+			height: 100%;
+			margin: 0;
+			background: var(--bg);
+			color: var(--text);
+			font-family: var(--font);
+			overflow: hidden;
+		}
+
+		button {
+			touch-action: manipulation;
+			-webkit-tap-highlight-color: transparent;
+		}
+
+		#map {
+			position: fixed;
+			inset: 0;
+			background: var(--bg);
+		}
+		.leaflet-container { background: var(--bg); font-family: var(--font); }
+
+		body::after {
+			content: "";
+			position: fixed;
+			inset: 0;
+			pointer-events: none;
+			z-index: 700;
+			background: radial-gradient(ellipse at center,
+				transparent 55%, rgba(0, 0, 0, var(--vignette)) 100%);
+		}
+
+		/* Darkens the map tiles. Tweak the numbers to taste. */
+		.dark-map .leaflet-tile-pane {
+			filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.5);
+		}
+
+		.panel {
+			position: fixed;
+			z-index: 1100;
+			background: var(--panel-bg);
+			border: 1px solid var(--panel-border);
+			border-radius: var(--radius);
+			backdrop-filter: blur(var(--blur));
+			-webkit-backdrop-filter: blur(var(--blur));
+			box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+		}
+
+		/* Left column: title on top, clues underneath */
+		#left-col {
+			position: fixed;
+			top: 16px;
+			left: 16px;
+			z-index: 1100;
+			display: flex;
+			flex-direction: column;
+			align-items: flex-start;
+			gap: 10px;
+			max-width: 340px;
+			pointer-events: none; /* the gaps stay draggable map */
+		}
+		#left-col .panel {
+			position: static;
+			pointer-events: auto;
+		}
+
+		#title-panel {
+			max-width: 340px;
+			padding: 14px 18px;
+		}
+		#title-panel h1 {
+			margin: 0;
+			font-family: var(--title-font);
+			font-size: 1.6rem;
+			letter-spacing: 0.04em;
+		}
+		#title-panel h1 span { color: var(--accent); }
+		#title-panel p {
+			margin: 6px 0 0;
+			font-size: 0.9rem;
+			line-height: 1.4;
+			color: var(--text-dim);
+		}
+
+		/* Clues panel */
+		#clues-panel {
+			padding: 10px 14px;
+			max-width: 100%;
+			box-sizing: border-box;
+			max-height: 40vh;
+			overflow-y: auto;
+		}
+		#clues-panel h3 {
+			margin: 0 0 6px;
+			display: flex;
+			justify-content: space-between;
+			gap: 16px;
+			font-size: 0.75rem;
+			font-weight: 600;
+			text-transform: uppercase;
+			letter-spacing: 0.08em;
+			color: var(--text-dim);
+		}
+		#clues-panel h3 span { color: var(--accent); }
+		#clue-list {
+			list-style: none;
+			margin: 0;
+			padding: 0;
+			font-size: 0.85rem;
+			line-height: 1.35;
+		}
+		#clue-list li { padding: 5px 0; border-top: 1px solid var(--panel-border); }
+		#clue-list li:first-child { border-top: none; }
+		#clue-list .q { color: var(--text-dim); }
+		#clue-list b { color: var(--text); }
+		#clue-left {
+			margin-top: 6px;
+			padding-top: 6px;
+			border-top: 1px solid var(--panel-border);
+			font-size: 0.78rem;
+			color: var(--correct);
+		}
+
+		/* Bottom bar: buttons while playing, result when the round ends */
+		#bottom-bar {
+			bottom: 24px;
+			left: 50%;
+			transform: translateX(-50%);
+			padding: 10px 14px;
+			max-width: calc(100vw - 32px);
+			box-sizing: border-box;
+		}
+		#controls {
+			display: flex;
+			gap: 10px;
+			align-items: center;
+			flex-wrap: wrap;
+			justify-content: center;
+		}
+		#hint {
+			flex-basis: 100%;
+			max-width: 460px;
+			margin: 0 auto;
+			text-align: center;
+			font-size: 0.78rem;
+			line-height: 1.35;
+			color: var(--text-dim);
+		}
+		#result {
+			display: flex;
+			gap: 18px;
+			align-items: center;
+			flex-wrap: wrap;
+			justify-content: center;
+			text-align: center;
+		}
+		#result .big {
+			font-size: 1.5rem;
+			font-weight: 700;
+			color: var(--text);
+		}
+		#result .big span { color: var(--accent); }
+		#result .big span.win { color: var(--correct); }
+		#result .score {
+			margin-top: 4px;
+			font-size: 1.1rem;
+			color: var(--text-dim);
+		}
+		#result .score b { color: var(--text); font-size: 1.4rem; }
+		#result .score span { font-size: 0.82rem; }
+		#result .sub {
+			font-size: 0.85rem;
+			color: var(--text-dim);
+			margin-top: 6px;
+		}
+		#result .sub b { color: var(--correct); }
+		.result-actions { display: flex; gap: 10px; }
+
+		/* Rank badge and ladder on the result card */
+		.rank {
+			display: inline-block;
+			margin-top: 8px;
+			padding: 6px 16px;
+			font-size: 1.15rem;
+			font-weight: 800;
+			letter-spacing: 0.02em;
+			color: var(--rank, var(--text));
+			background: color-mix(in srgb, var(--rank, #ffffff) 18%, transparent);
+			border: 2px solid var(--rank, var(--text-dim));
+			border-radius: 999px;
+			opacity: 0;
+		}
+		.rank.show {
+			opacity: 1;
+			animation: rankPop 0.5s cubic-bezier(0.3, 1.4, 0.5, 1) both;
+		}
+		@keyframes rankPop {
+			from { transform: scale(0.6); opacity: 0; }
+			to   { transform: scale(1); opacity: 1; }
+		}
+		.pips { margin-top: 6px; min-height: 14px; }
+		.pips i {
+			display: inline-block;
+			width: 12px;
+			height: 12px;
+			margin: 0 3px;
+			border-radius: 50%;
+			background: rgba(255, 255, 255, 0.15);
+		}
+
+		.btn {
+			background: var(--accent);
+			color: var(--accent-text);
+			border: none;
+			border-radius: calc(var(--radius) - 4px);
+			padding: 10px 18px;
+			font: inherit;
+			font-weight: 600;
+			cursor: pointer;
+			transition: transform 0.1s, filter 0.15s, opacity 0.15s;
+		}
+		.btn:hover:not(:disabled)  { filter: brightness(1.1); }
+		.btn:active:not(:disabled) { transform: scale(0.97); }
+		.btn:disabled { opacity: 0.35; cursor: not-allowed; }
+		.btn.secondary {
+			background: rgba(255, 255, 255, 0.10);
+			color: var(--text);
+		}
+
+		/* Line picker: replaces the bottom bar while you choose a line or a continent */
+		#picker {
+			bottom: 24px;
+			left: 50%;
+			transform: translateX(-50%);
+			width: min(520px, calc(100vw - 32px));
+			padding: 14px 16px;
+			box-sizing: border-box;
+		}
+		#picker-title {
+			margin-bottom: 6px;
+			font-weight: 600;
+			line-height: 1.35;
+		}
+		#picker-hint {
+			margin-bottom: 10px;
+			font-size: 0.78rem;
+			line-height: 1.4;
+			color: var(--text-dim);
+		}
+		#picker-chips {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 6px;
+			margin: 8px 0 10px;
+		}
+		.chip {
+			padding: 8px 12px;
+			font: inherit;
+			font-size: 0.85rem;
+			font-weight: 600;
+			color: var(--text);
+			background: rgba(255, 255, 255, 0.10);
+			border: 1px solid var(--panel-border);
+			border-radius: 999px;
+			cursor: pointer;
+			transition: background 0.15s;
+		}
+		.chip:hover { background: rgba(255, 255, 255, 0.18); }
+		.chip.selected { background: var(--side-a); border-color: var(--side-a); color: #0b1020; }
+		#picker-slider { margin: 8px 0 10px; }
+		#picker-range {
+			width: 100%;
+			margin: 4px 0;
+			accent-color: var(--accent);
+		}
+		#picker-value {
+			text-align: center;
+			font-size: 1.15rem;
+			font-weight: 700;
+		}
+		#picker-bar {
+			display: flex;
+			height: 12px;
+			margin-bottom: 10px;
+			border-radius: 6px;
+			overflow: hidden;
+			background: rgba(255, 255, 255, 0.10);
+		}
+		#picker-bar span {
+			display: block;
+			height: 100%;
+			transition: width 0.12s;
+		}
+		#picker-bar-a { background: var(--side-a); }
+		#picker-bar-b { background: var(--side-b); }
+		#picker-sides {
+			display: flex;
+			gap: 10px;
+			margin-bottom: 8px;
+		}
+		#picker-sides .side {
+			flex: 1;
+			display: flex;
+			flex-direction: column;
+			gap: 2px;
+			padding: 8px 10px;
+			border: 2px solid transparent;
+			border-radius: 10px;
+			background: rgba(255, 255, 255, 0.05);
+		}
+		#picker-sides .side.a { border-color: var(--side-a); }
+		#picker-sides .side.b { border-color: var(--side-b); }
+		#picker-sides .name {
+			font-size: 0.9rem;
+			font-weight: 800;
+			text-transform: uppercase;
+			letter-spacing: 0.05em;
+		}
+		#picker-sides .side.a .name { color: var(--side-a); }
+		#picker-sides .side.b .name { color: var(--side-b); }
+		#picker-sides .count { font-size: 0.8rem; color: var(--text-dim); }
+		#picker-note {
+			margin-bottom: 12px;
+			font-size: 0.78rem;
+			line-height: 1.4;
+			color: var(--text-dim);
+		}
+		.picker-actions { display: flex; gap: 10px; }
+		.picker-actions .btn { flex: 1; }
+
+		/* Labels floating on the map next to the line while you pick it */
+		#side-labels {
+			position: fixed;
+			inset: 0;
+			z-index: 900;
+			pointer-events: none;
+		}
+		.side-label {
+			position: absolute;
+			transform: translate(-50%, -50%);
+			padding: 6px 14px;
+			font-size: 0.85rem;
+			font-weight: 800;
+			letter-spacing: 0.08em;
+			white-space: nowrap;
+			color: #0b1020;
+			border-radius: 999px;
+			box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+		}
+		#side-label-a { background: var(--side-a); }
+		#side-label-b { background: var(--side-b); }
+
+		/* Map switch (top right) */
+		#map-toggle {
+			top: 16px;
+			right: 16px;
+			padding: 6px;
+			display: flex;
+			gap: 6px;
+		}
+		#map-toggle button {
+			background: transparent;
+			color: var(--text-dim);
+			border: none;
+			border-radius: calc(var(--radius) - 6px);
+			padding: 8px 14px;
+			font: inherit;
+			font-size: 0.85rem;
+			font-weight: 600;
+			cursor: pointer;
+			transition: background 0.15s, color 0.15s;
+		}
+		#map-toggle button:hover { color: var(--text); }
+		#map-toggle button.active {
+			background: var(--accent);
+			color: var(--accent-text);
+		}
+
+		/* Help button (reopens How to play) */
+		#help-btn {
+			top: 72px;
+			right: 16px;
+			width: 40px;
+			height: 40px;
+			padding: 0;
+			border-radius: 50%;
+			color: var(--text);
+			font: inherit;
+			font-weight: 700;
+			font-size: 1.1rem;
+			cursor: pointer;
+			transition: background 0.15s;
+		}
+		#help-btn:hover { background: rgba(255, 255, 255, 0.14); }
+
+		/* Popups: How to play and the clue menu */
+		.overlay {
+			position: fixed;
+			inset: 0;
+			z-index: 2000;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			padding: 16px;
+			background: rgba(5, 8, 18, 0.6);
+			backdrop-filter: blur(4px);
+			-webkit-backdrop-filter: blur(4px);
+		}
+		.modal {
+			max-width: 440px;
+			width: 100%;
+			max-height: calc(100vh - 32px);
+			overflow-y: auto;
+			box-sizing: border-box;
+			padding: 24px 26px;
+			background: rgba(15, 22, 41, 0.95);
+			border: 1px solid var(--panel-border);
+			border-radius: var(--radius);
+			box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+		}
+		.modal.wide { max-width: 560px; }
+		.modal h2 {
+			margin: 0 0 12px;
+			font-family: var(--title-font);
+			letter-spacing: 0.03em;
+		}
+		.modal h2 span { color: var(--accent); }
+		.modal ol {
+			margin: 0 0 18px;
+			padding-left: 20px;
+			line-height: 1.5;
+			color: var(--text-dim);
+		}
+		.modal ol li { margin-bottom: 8px; }
+		.modal ol b { color: var(--text); }
+		.modal .btn { width: 100%; }
+		.menu-note {
+			margin: 0 0 16px;
+			font-size: 0.85rem;
+			line-height: 1.4;
+			color: var(--text-dim);
+		}
+
+		/* Clue menu */
+		.clue-group { margin-bottom: 14px; }
+		.clue-group h3 {
+			margin: 0 0 8px;
+			font-size: 0.72rem;
+			font-weight: 600;
+			text-transform: uppercase;
+			letter-spacing: 0.08em;
+			color: var(--text-dim);
+		}
+		.clue-item {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 12px;
+			width: 100%;
+			box-sizing: border-box;
+			margin-bottom: 6px;
+			padding: 10px 12px;
+			text-align: left;
+			font: inherit;
+			color: var(--text);
+			background: rgba(255, 255, 255, 0.07);
+			border: 1px solid var(--panel-border);
+			border-radius: calc(var(--radius) - 4px);
+			cursor: pointer;
+			transition: background 0.15s, opacity 0.15s;
+		}
+		.clue-item:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
+		.clue-item:disabled { opacity: 0.4; cursor: not-allowed; }
+		.clue-item .name { font-weight: 600; }
+		.clue-item .tag {
+			margin-left: 8px;
+			font-size: 0.64rem;
+			font-weight: 600;
+			text-transform: uppercase;
+			letter-spacing: 0.06em;
+			color: var(--start);
+		}
+		.clue-item .desc {
+			display: block;
+			margin-top: 2px;
+			font-size: 0.8rem;
+			font-weight: 400;
+			line-height: 1.35;
+			color: var(--text-dim);
+		}
+		.clue-item .cost {
+			font-weight: 700;
+			white-space: nowrap;
+			color: var(--accent);
+		}
+
+		/* Dark Leaflet controls, popups, tooltips, attribution */
+		.leaflet-bar a {
+			background: var(--panel-bg);
+			color: var(--text);
+			border-bottom: 1px solid var(--panel-border);
+			backdrop-filter: blur(var(--blur));
+		}
+		.leaflet-bar a:hover { background: rgba(255, 255, 255, 0.12); color: var(--text); }
+		.leaflet-bar { border: 1px solid var(--panel-border); box-shadow: none; }
+
+		.leaflet-popup-content-wrapper,
+		.leaflet-popup-tip {
+			background: var(--panel-bg);
+			color: var(--text);
+			border: 1px solid var(--panel-border);
+			backdrop-filter: blur(var(--blur));
+		}
+		.leaflet-container a.leaflet-popup-close-button { color: var(--text-dim); }
+
+		.leaflet-tooltip {
+			background: var(--panel-bg);
+			color: var(--text);
+			border: 1px solid var(--panel-border);
+			border-radius: 8px;
+			box-shadow: none;
+			font-weight: 600;
+			backdrop-filter: blur(var(--blur));
+		}
+		.leaflet-tooltip::before { display: none; }
+
+		.leaflet-control-attribution {
+			background: rgba(0, 0, 0, 0.35) !important;
+			color: var(--text-dim) !important;
+		}
+		.leaflet-control-attribution a { color: var(--text-dim) !important; }
+
+		/* Pin drop animation */
+		.pin-drop {
+			transform-origin: 50% 100%;
+			animation: pinDrop 0.45s cubic-bezier(0.3, 1.4, 0.5, 1) both;
+		}
+		@keyframes pinDrop {
+			from { transform: translateY(-40px) scale(0.8); opacity: 0; }
+			to   { transform: translateY(0) scale(1); opacity: 1; }
+		}
+
+		/* Plane icon (rotated by the script) */
+		.plane {
+			width: 28px;
+			height: 28px;
+			filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.6));
+		}
+		.plane svg { width: 100%; height: 100%; display: block; }
+
+		@media (prefers-reduced-motion: reduce) {
+			.pin-drop { animation: none; }
+			.rank.show { animation: none; }
+		}
+
+		/* Phones */
+		@media (max-width: 600px) {
+			#left-col { top: 10px; left: 10px; max-width: calc(100vw - 66px); }
+			#title-panel { max-width: none; padding: 8px 12px; }
+			#title-panel h1 { font-size: 1.1rem; }
+			#title-panel p { display: none; } /* the ? popup explains the game on small screens */
+			#clues-panel { max-height: 28vh; padding: 8px 12px; }
+
+			#map-toggle { top: 10px; right: 10px; padding: 4px; }
+			#map-toggle button { padding: 6px 10px; font-size: 0.75rem; }
+			#help-btn { top: 58px; right: 10px; width: 36px; height: 36px; }
+
+			#bottom-bar,
+			#picker {
+				left: 8px;
+				right: 8px;
+				transform: none;
+				max-width: none;
+				bottom: calc(26px + env(safe-area-inset-bottom));
+				padding: 8px;
+			}
+			#picker { width: auto; padding: 12px; }
+			#controls { gap: 8px; }
+			#clueBtn, #submitBtn { flex: 1; }
+
+			#result { gap: 10px; }
+			#result .big { font-size: 1.2rem; }
+			.result-actions { width: 100%; }
+			.result-actions .btn { flex: 1; }
+
+			.side-label { font-size: 0.75rem; padding: 5px 10px; }
+			.leaflet-control-zoom { display: none; } /* pinch to zoom instead */
+			.modal { padding: 18px; }
+		}
+	</style>
+</head>
+<body>
+	<div id="map"></div>
+
+	<!-- Labels shown next to the line while the line picker is open -->
+	<div id="side-labels" hidden>
+		<div class="side-label" id="side-label-a"></div>
+		<div class="side-label" id="side-label-b"></div>
+	</div>
+
+	<div id="left-col">
+		<div id="title-panel" class="panel">
+			<h1>Map<span>Mania</span></h1>
+			<p>A private jet took off from a hidden airport and landed at another one. Buy clues (each one costs points) to rule airports out, pick where you think it landed, then press <b>Submit guess</b>.</p>
+		</div>
+
+		<div id="clues-panel" class="panel" hidden>
+			<h3>Clues <span id="clue-cost"></span></h3>
+			<ul id="clue-list"></ul>
+			<div id="clue-left"></div>
+		</div>
+	</div>
+
+	<div id="map-toggle" class="panel">
+		<button type="button" data-map="labels">Labels</button>
+		<button type="button" data-map="plain">No labels</button>
+	</div>
+
+	<button type="button" id="help-btn" class="panel" aria-label="How to play" title="How to play">?</button>
+
+	<div id="bottom-bar" class="panel">
+		<div id="controls">
+			<button type="button" class="btn secondary" id="clueBtn">Get a clue</button>
+			<button type="button" class="btn" id="submitBtn" onclick="submitGuess()" disabled>Submit guess</button>
+			<div id="hint"></div>
+		</div>
+
+		<div id="result" hidden>
+			<div>
+				<div class="big" id="resultHeadline"></div>
+				<div class="score" id="resultScore"></div>
+				<div class="rank" id="resultRank"></div>
+				<div class="pips" id="resultPips"></div>
+				<div class="sub">The jet landed at <b id="resultAirport"></b></div>
+			</div>
+			<div class="result-actions">
+				<button type="button" class="btn secondary" id="shareBtn">Share</button>
+				<button type="button" class="btn" onclick="newGame()">Play again</button>
+			</div>
+		</div>
+	</div>
+
+	<!-- Line picker: shown instead of the bottom bar while choosing a line or a continent -->
+	<div id="picker" class="panel" hidden>
+		<div id="picker-title"></div>
+		<div id="picker-hint" hidden></div>
+		<div id="picker-chips" hidden></div>
+		<div id="picker-slider" hidden>
+			<input type="range" id="picker-range" aria-label="Position of the line">
+			<div id="picker-value"></div>
+		</div>
+		<div id="picker-bar"><span id="picker-bar-a"></span><span id="picker-bar-b"></span></div>
+		<div id="picker-sides">
+			<div class="side a"><span class="name" id="picker-a-label"></span><span class="count" id="picker-a-count"></span></div>
+			<div class="side b"><span class="name" id="picker-b-label"></span><span class="count" id="picker-b-count"></span></div>
+		</div>
+		<div id="picker-note"></div>
+		<div class="picker-actions">
+			<button type="button" class="btn secondary" id="picker-cancel">Cancel</button>
+			<button type="button" class="btn" id="picker-ask">Ask</button>
+		</div>
+	</div>
+
+	<!-- How to play popup -->
+	<div id="howto" class="overlay" hidden>
+		<div class="modal" role="dialog" aria-modal="true" aria-labelledby="howto-title">
+			<h2 id="howto-title">How to play <span>MapMania</span></h2>
+			<ol>
+				<li>A private jet took off from a <b>major airport you can't see</b> and landed at another one. Your job is to work out where.</li>
+				<li>Open <b>Get a clue</b> to see everything you can ask. Every clue is truthful, costs points and rules airports out (they fade on the map). Some let you slide a line across the map first and show what each side would rule out. There is no luck involved. You need at least one clue before you can submit.</li>
+				<li id="howto-pick"><b>Click an airport dot</b> on the map to choose where you think it landed. You can change your pick as often as you like.</li>
+				<li>Press <b>Submit guess</b> to watch the jet fly to its real destination. You score up to 5,000 points for how close you were, minus the cost of your clues (never below zero).</li>
+				<li><b>Ranks:</b> <span id="howto-ranks"></span></li>
+			</ol>
+			<button type="button" class="btn" id="howto-close">Got it</button>
+		</div>
+	</div>
+
+	<!-- Clue menu -->
+	<div id="clue-menu" class="overlay" hidden>
+		<div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="clue-menu-title">
+			<h2 id="clue-menu-title">Choose a clue</h2>
+			<p class="menu-note">Every clue is truthful and costs points, so fewer, smarter clues score higher.</p>
+			<div id="clue-menu-list"></div>
+			<button type="button" class="btn secondary" id="clue-menu-close">Close</button>
+		</div>
+	</div>
+
+	<script type="module" src="script.js"></script>
+</body>
+</html>
