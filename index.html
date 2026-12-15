@@ -67,6 +67,9 @@
 			filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.5);
 		}
 
+		/* Flight lines change colour smoothly when they reveal red or green */
+		.flight-line { transition: stroke 0.35s ease; }
+
 		.panel {
 			position: fixed;
 			z-index: 1100;
@@ -343,19 +346,12 @@
 		}
 		.chip:hover { background: rgba(255, 255, 255, 0.18); }
 		.chip.selected { background: var(--side-a); border-color: var(--side-a); color: #0b1020; }
-		#picker-slider { margin: 6px 0 10px; }
+		#picker-line { margin: 6px 0 10px; text-align: center; }
 		#picker-value {
-			text-align: center;
 			font-size: 1.15rem;
 			font-weight: 700;
 		}
-		#picker-range {
-			width: 100%;
-			margin: 4px 0 0;
-			accent-color: var(--accent);
-		}
-		#picker-range-note {
-			text-align: center;
+		#picker-line-note {
 			font-size: 0.72rem;
 			color: var(--text-dim);
 		}
@@ -667,6 +663,7 @@
 			.pin-drop { animation: none; }
 			.rank.show { animation: none; }
 			#clue-list li.flash { animation: none; }
+			.flight-line { transition: none; }
 		}
 
 		/* Phones */
@@ -777,10 +774,9 @@
 		<div id="picker-title"></div>
 		<div id="picker-hint" hidden></div>
 		<div id="picker-chips" hidden></div>
-		<div id="picker-slider" hidden>
+		<div id="picker-line" hidden>
 			<div id="picker-value"></div>
-			<input type="range" id="picker-range" aria-label="Position of the line">
-			<div id="picker-range-note">Fine-tune with the slider, or drag the line on the map</div>
+			<div id="picker-line-note">Drag the line on the map, or click where you want it</div>
 		</div>
 		<div id="picker-bar"><span id="picker-bar-a"></span><span id="picker-bar-b"></span></div>
 		<div id="picker-sides">
@@ -802,7 +798,7 @@
 				<li>A private jet took off from the <b>blue pin</b> and landed at another airport somewhere <b>inside the circle</b>. Your job is to work out which one.</li>
 				<li>Open <b>Get a clue</b> to see everything you can ask. Every clue is truthful, costs points and rules airports out (they fade on the map). Some let you drag a line across the map first and show what each side would rule out. There is no luck involved. You can also guess without using any clue.</li>
 				<li id="howto-pick"><b>Click an airport dot</b> on the map to choose where you think it landed. You can change your pick as often as you like.</li>
-				<li>Press <b>Submit guess</b> to watch the jet fly to its real destination. You score up to 5,000 points for how close you were, minus the cost of your clues (never below zero).</li>
+				<li>Press <b>Submit guess</b> to watch the jet fly to your guess, and then, if you were wrong, to the real destination. You score up to 5,000 points for how close you were, minus the cost of your clues (never below zero).</li>
 				<li><b>Ranks:</b> <span id="howto-ranks"></span></li>
 			</ol>
 			<button type="button" class="btn" id="howto-close">Got it</button>

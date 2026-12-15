@@ -12,7 +12,7 @@ const SETTINGS = {
     minDistance: 300000,      // destination is at least this far from the start (metres)
 
     // Look and guessing
-    shadeOpacity: 0.45,       // how dark the "impossible" area is
+    shadeOpacity: 0.45,       // how dark the "impossible" area is (all red areas share this, so overlaps never get darker)
     previewOpacity: 0.35,     // how strong the two colours are while you drag a line
     guessMode: 'airports',    // 'airports' = pick from airport dots | 'free' = click anywhere on the map
     dotRadius: [3, 9],        // airport dot size: [smallest when zoomed out, largest when zoomed in] (pixels)
@@ -22,8 +22,15 @@ const SETTINGS = {
     minClues: 0,              // clues you must use before you can submit (0 = you can guess straight away)
     maxScore: 5000,           // points for a perfect guess, before clue costs
     scoreScaleKm: 3500,       // how fast guess points fall with distance (bigger = more forgiving)
-    clueCardMs: 1700,         // how long a clue answer stays in the middle of the screen before flying to the side
+    clueCardMs: 1000,         // how long a clue answer stays in the middle of the screen before flying to the side
     shareLink: '',            // optional web address added to the end of the shared result
+
+    // Flights after you submit
+    lineStartColour: '#ffffff', // colour of a flight line while the plane is still flying
+    lineRevealAt: 0.9,        // how far along each flight (0 to 1) the line stays that colour before it turns red or green
+                              // (0 = show red/green straight away, 1 = only at the very end)
+    guessFlightMs: 1800,      // the plane flying to your guess
+    flightMs: 2200,           // the plane flying to the real destination (only if your guess was wrong)
 
     // Other
     howToPlay: 'first',       // 'first' = popup only on the first visit | 'always' = every page load
@@ -32,8 +39,6 @@ const SETTINGS = {
     animationSpeed: 1,        // multiplies animation times: 1 normal, 0.5 twice as fast, 2 twice as slow, 0 = no animation
     arcCurve: 0.2,            // how bowed the flight lines are (0 = straight)
     rangeAnimMs: 1200,        // range circle expanding
-    redLineMs: 800,           // red line to your guess
-    flightMs: 2200,           // plane flying along the green line
 };
 
 // Ranks, from lowest to highest. A final score earns the highest rank whose `min` it reaches.
@@ -316,19 +321,14 @@ function arcPoints(from, to, steps = 64) {
 }
 
 // Inverted circle: outside is shaded, inside is clear. Uses only public Leaflet APIs.
+// The shading uses SHADE_STYLE (defined once the map exists), so it joins the shared red layer.
 function createInvertedCircle(map, center, radiusM, options = {}) {
   const [lat, lng] = center;
   const d = Math.PI / 180;
   const EARTH_R = 6371000; // same value Leaflet's Circle uses
   let currentRadius = radiusM;
 
-  const shade = new Polygon([], {
-    stroke: false,
-    fillColor: ACCENT,
-    fillOpacity: SETTINGS.shadeOpacity,
-    interactive: false, // lets clicks pass through to the map for guessing
-    ...options
-  }).addTo(map);
+  const shade = new Polygon([], { ...SHADE_STYLE, ...options }).addTo(map);
 
   function redraw() {
     // Same maths as Leaflet's Circle, so the hole matches the outline exactly
@@ -551,6 +551,31 @@ document.querySelectorAll('#map-toggle button').forEach((btn) =>
 );
 setBasemap(SETTINGS.basemap);
 
+// ===== SHADING LAYERS =====
+// Every red "ruled out" area is drawn at full strength inside one shared layer, and the layer as a whole is made
+// see-through. That way areas that overlap never get darker and never show seams. The layer sits under the airport
+// dots and guide lines so those stay crisp.
+map.createPane('shade');
+const shadePane = map.getPane('shade');
+shadePane.style.zIndex = '350';
+shadePane.style.opacity = String(SETTINGS.shadeOpacity);
+const shadeRenderer = new SVG({ pane: 'shade', padding: 1 });
+const SHADE_STYLE = {
+    stroke: false,
+    fillColor: ACCENT,
+    fillOpacity: 1,
+    interactive: false, // lets clicks pass through to the map for guessing
+    pane: 'shade',
+    renderer: shadeRenderer,
+};
+
+// The two-colour tints shown while you drag a line get their own shared layer in the same way
+map.createPane('preview');
+const previewPane = map.getPane('preview');
+previewPane.style.zIndex = '380';
+previewPane.style.opacity = String(SETTINGS.previewOpacity);
+const previewRenderer = new SVG({ pane: 'preview', padding: 1 });
+
 // ===== POPUPS: how to play, clue menu =====
 const HOWTO_KEY = 'mapmania_seen_howto';
 const howto = document.getElementById('howto');
@@ -692,12 +717,7 @@ async function area(fitView = true){
 const clueLayers = [];
 
 function shadeRect(south, west, north, east) {
-    clueLayers.push(new Polygon([[south, west], [north, west], [north, east], [south, east]], {
-        stroke: false,
-        fillColor: ACCENT,
-        fillOpacity: SETTINGS.shadeOpacity,
-        interactive: false
-    }).addTo(map));
+    clueLayers.push(new Polygon([[south, west], [north, west], [north, east], [south, east]], { ...SHADE_STYLE }).addTo(map));
 }
 // Shades everything outside a band of longitudes (including the repeated copies of the world)
 function shadeOutsideBand(west, east) {
@@ -717,14 +737,16 @@ function drawGuideLine(points, dashed = false) {
 const previewLayers = [];
 let previewColors = null; // airport -> colour while the picker is open
 let picking = false;      // true while the line picker is open (guessing is paused)
-let pickerClick = null;   // set while a slider picker is open: clicking or dragging on the map moves the line
+let pickerClick = null;   // set while a line picker is open: clicking or dragging on the map moves the line
 
 function previewRect(south, west, north, east, colour) {
     previewLayers.push(new Polygon([[south, west], [north, west], [north, east], [south, east]], {
         stroke: false,
         fillColor: colour,
-        fillOpacity: SETTINGS.previewOpacity,
-        interactive: false
+        fillOpacity: 1, // the shared preview layer sets the see-through strength
+        interactive: false,
+        pane: 'preview',
+        renderer: previewRenderer
     }).addTo(map));
 }
 function previewLine(points, dashed = false) {
@@ -895,9 +917,9 @@ function applyKeep(keep) {
 // ===== LINE PICKER =====
 // A panel where you drag a line on the map (or tap a continent), see both sides tinted and labelled with a
 // count of the airports on each side, and then press Ask. Resolves with the chosen value, or null if cancelled.
-//   mode 'slider': min, max, step, start, valueLabel(v), fromLatLng(latlng)
-//   mode 'chips':  options [{ label, value }]
-//   all:           title, hint, cost, inA(airport, value), sideLabels(value) -> [labelA, labelB], draw(value)
+//   mode 'line':  min, max, start, valueLabel(v), fromLatLng(latlng)
+//   mode 'chips': options [{ label, value }]
+//   all:          title, hint, cost, inA(airport, value), sideLabels(value) -> [labelA, labelB], draw(value)
 //   on-map extras: axis ('lat' | 'lng'), mapLabels [textA, textB]
 function placeOverlays(cfg, value) {
     const labels = document.getElementById('side-labels');
@@ -990,7 +1012,6 @@ bindGrip(document.getElementById('grip-opposite'), 180);
 function openPicker(cfg) {
     return new Promise((resolve) => {
         const $ = (id) => document.getElementById(id);
-        const range = $('picker-range');
         const chips = $('picker-chips');
         const askBtn = $('picker-ask');
 
@@ -1006,7 +1027,7 @@ function openPicker(cfg) {
         $('picker-hint').hidden = !cfg.hint;
         askBtn.textContent = `Ask (−${cfg.cost} pts)`;
 
-        let value = cfg.mode === 'slider' ? cfg.start : null;
+        let value = cfg.mode === 'line' ? cfg.start : null;
         const relayout = () => placeOverlays(cfg, value);
         map.on('move zoom', relayout);
 
@@ -1065,7 +1086,7 @@ function openPicker(cfg) {
             const total = Math.max(1, countA + countB);
             const plural = (n) => `${n} airport${n === 1 ? '' : 's'}`;
 
-            if (cfg.mode === 'slider') $('picker-value').textContent = cfg.valueLabel(value);
+            if (cfg.mode === 'line') $('picker-value').textContent = cfg.valueLabel(value);
             $('picker-a-label').textContent = labelA;
             $('picker-a-count').textContent = plural(countA);
             $('picker-b-label').textContent = labelB;
@@ -1088,22 +1109,16 @@ function openPicker(cfg) {
             requestAnimationFrame(() => { queued = false; update(); });
         };
 
-        if (cfg.mode === 'slider') {
-            $('picker-slider').hidden = false;
+        if (cfg.mode === 'line') {
+            $('picker-line').hidden = false;
             chips.hidden = true;
-            range.min = cfg.min;
-            range.max = cfg.max;
-            range.step = cfg.step;
-            range.value = value;
-            range.oninput = () => { value = Number(range.value); scheduleUpdate(); };
             // Clicking the map or dragging a handle moves the line
             pickerClick = (latlng) => {
                 value = Math.max(cfg.min, Math.min(cfg.max, cfg.fromLatLng(latlng)));
-                range.value = value;
                 scheduleUpdate();
             };
         } else {
-            $('picker-slider').hidden = true;
+            $('picker-line').hidden = true;
             chips.hidden = false;
             chips.replaceChildren();
             cfg.options.forEach((option) => {
@@ -1151,9 +1166,10 @@ const letterCount = (text) => text.replace(/[^\p{L}]/gu, '').length;
 const COSTS = { latitude: 150, longitude: 150, isIn: 150 };
 const CONTINENT_OPTIONS = Object.keys(CONTINENT_CODES).map((c) => ({ label: c, value: c }));
 
-// Outline of the compass wedge that starts at the take-off airport (used by the direction clue)
+// Outline of the compass wedge that starts at the take-off airport (used by the direction clue).
+// It reaches just past the range circle's edge; the area outside the circle is already shaded, so nothing shows.
 function wedgeRing(sector) {
-    const reach = radius * 1.1;
+    const reach = radius * 1.04;
     const b1 = sector * 45 - 22.5;
     const b2 = sector * 45 + 22.5;
     const along = (bearing, i, n) => destinationPoint(startLL[0], startLL[1], bearing, (reach * i) / n);
@@ -1182,7 +1198,7 @@ const QUESTIONS = [
             const v = await openPicker({
                 title: 'Is the airport north or south of the line? Drag the line on the map to choose it.',
                 cost: COSTS.latitude,
-                mode: 'slider', min: -55, max: 70, step: 0.1, start: Math.round(randomAirport.lat),
+                mode: 'line', min: -55, max: 70, start: Math.round(randomAirport.lat),
                 valueLabel: fmtLat,
                 fromLatLng: (ll) => Math.round(ll.lat * 10) / 10,
                 sideLabels: () => ['North', 'South'],
@@ -1215,7 +1231,7 @@ const QUESTIONS = [
                 title: 'Is the airport in the east half or the west half? Drag the line on the map to choose it.',
                 hint: 'East means everything within 180° going east from the solid line, up to the dashed line. West is the other half. You can drag either line.',
                 cost: COSTS.longitude,
-                mode: 'slider', min: -180, max: 179.9, step: 0.1, start: Math.round(normLng(randomAirport.lon)),
+                mode: 'line', min: -180, max: 179.9, start: Math.round(normLng(randomAirport.lon)),
                 valueLabel: fmtLng,
                 fromLatLng: (ll) => Math.round(normLng(ll.lng) * 10) / 10,
                 sideLabels: () => ['East half', 'West half'],
@@ -1275,15 +1291,18 @@ const QUESTIONS = [
         desc: 'Which of eight compass directions the airport is in from the take-off airport. The map shades everything outside that wedge.',
         run: () => {
             const sector = Math.round(bearingDeg(...startLL, ...destLL) / 45) % 8;
+            const b1 = sector * 45 - 22.5;
+            const b2 = sector * 45 + 22.5;
 
-            // Shade everything except the wedge, and mark its two edges
+            // Shade everything except the wedge
             const outer = [[-90, -540], [90, -540], [90, 540], [-90, 540]];
-            const ring = wedgeRing(sector);
-            clueLayers.push(new Polygon([outer, ring], {
-                stroke: false, fillColor: ACCENT, fillOpacity: SETTINGS.shadeOpacity, interactive: false
-            }).addTo(map));
-            drawGuideLine(ring.slice(0, 7), true);
-            drawGuideLine(ring.slice(-6).concat([startLL]), true);
+            clueLayers.push(new Polygon([outer, wedgeRing(sector)], { ...SHADE_STYLE }).addTo(map));
+
+            // Mark the two edges, ending exactly at the range circle
+            const edge = (bearing) => Array.from({ length: 7 }, (_, i) =>
+                destinationPoint(startLL[0], startLL[1], bearing, (radius * i) / 6));
+            drawGuideLine(edge(b1), true);
+            drawGuideLine(edge(b2), true);
 
             return {
                 answer: `To the ${COMPASS[sector]} of the take-off airport`,
@@ -1302,9 +1321,7 @@ const QUESTIONS = [
             }).addTo(map));
             if (farther) {
                 // The airport is outside the ring, so shade the inside
-                clueLayers.push(new Circle(startLL, {
-                    stroke: false, fillColor: ACCENT, fillOpacity: SETTINGS.shadeOpacity, interactive: false, radius: nearFarThreshold
-                }).addTo(map));
+                clueLayers.push(new Circle(startLL, { ...SHADE_STYLE, radius: nearFarThreshold }).addTo(map));
             } else {
                 // The airport is inside the ring, so shade the outside
                 clueLayers.push(createInvertedCircle(map, startLL, nearFarThreshold));
@@ -1318,6 +1335,19 @@ const QUESTIONS = [
     },
 
     // ===== facts: about the airport, country and city =====
+    {
+        id: 'domestic', label: 'Domestic or international?', category: 'facts', cost: 250,
+        desc: 'Whether the airport is in the same country as the take-off airport (domestic) or in a different country (international).',
+        run: () => {
+            const domestic = destinationAirport.country === randomAirport.country;
+            return {
+                answer: domestic
+                    ? `Domestic: in ${countryName(randomAirport.country)}, the same country as the take-off airport`
+                    : 'International: in a different country from the take-off airport',
+                keep: (a) => (a.country === randomAirport.country) === domestic,
+            };
+        },
+    },
     {
         id: 'cityInitial', label: 'City initial', category: 'facts', cost: 500,
         desc: "The first letter of the city's name.",
@@ -1591,23 +1621,26 @@ document.getElementById('clueBtn').addEventListener('click', () => {
     clueMenu.hidden = false;
 });
 
-// ===== FLIGHT LINES =====
-// Draws a curved line that grows from `from` to `to`. With withPlane, a plane flies along the tip.
-function drawArc(from, to, colour, ms, withPlane = false) {
+// ===== FLIGHTS =====
+// A plane flies from `from` to `to`, drawing a line behind it. The line stays SETTINGS.lineStartColour until the
+// plane is nearly there (SETTINGS.lineRevealAt), then changes to finalColour. Resolves when the plane has landed.
+function drawFlight(from, to, finalColour, ms) {
     const pts = arcPoints(from, to);
     const line = new Polyline([pts[0]], {
-        color: colour,
+        color: SETTINGS.lineStartColour,
         weight: 3,
         opacity: 0.95,
-        interactive: false
+        interactive: false,
+        className: 'flight-line'
     }).addTo(map);
+    const plane = new Marker(pts[0], { icon: planeIcon, interactive: false, zIndexOffset: 1000 }).addTo(map);
 
-    const plane = withPlane
-        ? new Marker(pts[0], { icon: planeIcon, interactive: false, zIndexOffset: 1000 }).addTo(map)
-        : null;
+    let revealed = SETTINGS.lineRevealAt <= 0;
+    if (revealed) line.setStyle({ color: finalColour });
 
     return animate(ms, (t) => {
-        const f = easeInOut(t) * (pts.length - 1);
+        const progress = easeInOut(t); // how far along the route the plane is (0 to 1)
+        const f = progress * (pts.length - 1);
         const i = Math.min(Math.floor(f), pts.length - 2);
         const frac = f - i;
         const a = pts[i];
@@ -1615,20 +1648,32 @@ function drawArc(from, to, colour, ms, withPlane = false) {
         const tip = [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac];
 
         line.setLatLngs([...pts.slice(0, i + 1), tip]);
+        plane.setLatLng(tip);
 
-        if (plane) {
-            plane.setLatLng(tip);
-            // Rotate to face the direction of travel (the icon points up, so add 90 degrees)
-            const p1 = map.project(a);
-            const p2 = map.project(b);
-            const deg = Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180 / Math.PI + 90;
-            const el = plane.getElement()?.firstElementChild;
-            if (el) el.style.transform = `rotate(${deg}deg)`;
+        // Rotate to face the direction of travel (the icon points up, so add 90 degrees)
+        const p1 = map.project(a);
+        const p2 = map.project(b);
+        const deg = Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180 / Math.PI + 90;
+        const el = plane.getElement()?.firstElementChild;
+        if (el) el.style.transform = `rotate(${deg}deg)`;
+
+        // Nearly landed: reveal the real colour
+        if (!revealed && progress >= SETTINGS.lineRevealAt) {
+            revealed = true;
+            line.setStyle({ color: finalColour });
         }
     }).then(() => {
         line.setLatLngs(pts);
-        plane?.remove();
+        line.setStyle({ color: finalColour });
+        plane.remove();
     });
+}
+
+// Zooms the map to fit some points, and waits until it has finished (or a moment has passed)
+async function fitTo(points) {
+    const moved = new Promise((resolve) => map.once('moveend', resolve));
+    map.fitBounds(points, viewPadding());
+    await Promise.race([moved, wait(1500)]);
 }
 
 // ===== SHARING =====
@@ -1699,7 +1744,8 @@ function showRank(rank, index) {
     }));
 }
 
-// Submit the guess: zoom out, show the lines, fly the plane, then show the result, score and rank
+// Submit the guess. The map first shows only the take-off airport and your guess, so the view doesn't hint at the
+// answer. A plane flies to your guess; if you were wrong the map then widens and a second plane flies to the real airport.
 async function submitGuess() {
     if (!userPin || roundOver || busy || cluesUsed.length < SETTINGS.minClues) return;
     roundOver = true;
@@ -1728,23 +1774,24 @@ async function submitGuess() {
     const dest = [destinationAirport.lat, unwrapLng(start[1], destinationAirport.lon)];
     userPin.setLatLng(guess);
     map.closePopup();
+    revealStartMarker(); // normally already showing
 
-    // 1. Zoom so the start, guess and destination are all visible (with a timeout in case the view doesn't change)
-    const moved = new Promise((resolve) => map.once('moveend', resolve));
-    map.fitBounds([start, guess, dest], viewPadding());
-    await Promise.race([moved, wait(1500)]);
-    await wait(200);
+    // 1. Zoom in on the take-off airport and your guess only
+    await fitTo([start, guess]);
+    await wait(250);
 
-    // 2. Make sure the take-off airport is showing (it normally already is)
-    revealStartMarker();
+    // 2. A plane flies to your guess. The line is white until it nearly lands, then turns green (right) or red (wrong)
+    await drawFlight(start, guess, exact ? CORRECT : ACCENT, SETTINGS.guessFlightMs);
 
-    // 3. Red line from the start to your guess (skipped if you picked the right airport)
-    if (!exact) await drawArc(start, guess, ACCENT, SETTINGS.redLineMs);
+    // 3. Wrong guess: widen out to include the real airport, and a second plane flies there
+    if (!exact) {
+        await wait(400);
+        await fitTo([start, guess, dest]);
+        await wait(250);
+        await drawFlight(start, dest, CORRECT, SETTINGS.flightMs);
+    }
 
-    // 4. Green line from the start to the real destination, with the plane flying along it
-    await drawArc(start, dest, CORRECT, SETTINGS.flightMs, true);
-
-    // 5. Drop the destination pin
+    // 4. Drop the destination pin
     const answerPin = new Marker(dest, { icon: correctPin })
       .addTo(map)
       .bindPopup(
@@ -1753,7 +1800,7 @@ async function submitGuess() {
       );
     answerPin.openPopup();
 
-    // 6. Swap the buttons for the result, count the score up, then reveal the rank
+    // 5. Swap the buttons for the result, count the score up, then reveal the rank
     document.getElementById('resultHeadline').innerHTML = exact
         ? '<span class="win">You found it!</span>'
         : `You were <span>${km.toLocaleString()} km</span> away`;
