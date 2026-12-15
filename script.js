@@ -4,26 +4,25 @@ import {LeafletMap, TileLayer, Marker, Circle, CircleMarker, Polygon, Polyline, 
 const SETTINGS = {
     basemap: 'labels',        // which map to start on: 'labels' | 'plain'
 
-    // Jet range
+    // Jet range. The take-off airport and the range circle are shown from the start of every round.
     rangeMode: 'random',      // 'random' = random range each round | 'nearest' = range just reaches the closest airports
-    radiusRange: [1000000, 4000000], // random mode: range is picked between these (metres)
+    radiusRange: [3000000, 5000000], // random mode: range is picked between these (metres, capped at 5,000 km)
+    minCandidates: 10,        // random mode: the circle always holds at least this many possible destinations
     nearestCount: 8,          // nearest mode: the destination is one of about this many closest airports
     minDistance: 300000,      // destination is at least this far from the start (metres)
 
     // Look and guessing
     shadeOpacity: 0.45,       // how dark the "impossible" area is
-    previewOpacity: 0.35,     // how strong the two colours are while you slide a line
-    startHidden: true,        // true = start airport is a secret until the range clue; false = shown from the start
-                              // (the clues that depend on knowing the start only appear when this is false)
+    previewOpacity: 0.35,     // how strong the two colours are while you drag a line
     guessMode: 'airports',    // 'airports' = pick from airport dots | 'free' = click anywhere on the map
     dotRadius: [3, 9],        // airport dot size: [smallest when zoomed out, largest when zoomed in] (pixels)
     snapPx: 24,               // clicking within this many pixels of an airport picks the nearest one
 
     // Clues and scoring
-    minClues: 1,              // clues you must use before you can submit
+    minClues: 0,              // clues you must use before you can submit (0 = you can guess straight away)
     maxScore: 5000,           // points for a perfect guess, before clue costs
-    scoreScaleKm: 5000,       // how fast guess points fall with distance (bigger = more forgiving)
-    probeRadiusKm: 1500,      // size of the ring used by the "Pin check" clue
+    scoreScaleKm: 3500,       // how fast guess points fall with distance (bigger = more forgiving)
+    clueCardMs: 1700,         // how long a clue answer stays in the middle of the screen before flying to the side
     shareLink: '',            // optional web address added to the end of the shared result
 
     // Other
@@ -57,17 +56,45 @@ function rankFor(score) {
 // The range circle is drawn with maths that breaks down when it gets huge, so it is capped here
 const MAX_SAFE_RADIUS = 5000000;
 
-// Major airports (IATA codes). Only used when SETTINGS.majorAirportsOnly is true.
-// Add or remove codes to change which airports can appear.
-const MAJOR_AIRPORT_CODES = new Set(`
-ATL LAX ORD DFW DEN JFK SFO SEA LAS MCO MIA PHX IAH BOS EWR MSP DTW PHL CLT LGA FLL BWI SLC SAN IAD DCA
-TPA PDX HNL ANC YYZ YVR YUL YYC YOW YEG MEX CUN GDL PTY BOG MDE LIM SCL GRU GIG EZE BSB MVD UIO CCS HAV SJU
-LHR LGW MAN EDI DUB CDG ORY NCE LYS AMS FRA MUC BER DUS HAM ZRH GVA VIE BRU CPH ARN OSL HEL KEF MAD BCN
-LIS OPO FCO MXP VCE ATH IST SAW WAW PRG BUD OTP SVO DME LED KBP DXB AUH DOH RUH JED KWI BAH MCT AMM TLV
-BEY CAI CMN ALG TUN LOS ABV ACC ADD NBO JNB CPT DUR DAR EBB KGL LUN HRE MRU TNR DEL BOM BLR MAA CCU HYD
-CMB DAC KTM ISB KHI LHE PEK PKX PVG SHA CAN SZX CTU HKG TPE ICN GMP NRT HND KIX FUK CTS OKA MNL CEB BKK
-DMK HKT SGN HAN KUL SIN CGK DPS SUB RGN PNH REP VTE ULN ALA TAS SYD MEL BNE PER ADL AKL WLG CHC NAN PPT NOU
-`.trim().split(/\s+/));
+// Major airports (IATA codes), grouped by region so they're easy to add to or prune.
+// Only used when SETTINGS.majorAirportsOnly is true. If a code isn't in your airports.csv the console
+// lists it as a warning and it simply never appears.
+const MAJOR_AIRPORTS_BY_REGION = {
+    'North America and Caribbean': `
+        ATL LAX ORD DFW DEN JFK SFO SEA LAS MCO MIA PHX IAH BOS EWR MSP DTW PHL CLT LGA FLL BWI SLC SAN IAD DCA
+        TPA PDX HNL ANC YYZ YVR YUL YYC YOW YEG MEX CUN GDL PTY HAV SJU
+        AUS BNA STL MCI RDU SMF SJC MSY PIT CLE CMH IND CVG MKE SAT OGG ABQ BOI BUF FAI
+        YWG YHZ YQB YYT YZF YXY MTY TIJ SJD PVR MID SJO SAL GUA MGA BZE SDQ PUJ KIN NAS BGI POS MBJ CUR AUA GCM BDA GOH`,
+    'South America': `
+        BOG MDE LIM SCL GRU GIG EZE BSB MVD UIO CCS
+        MAO FOR REC SSA CWB POA CNF CLO CTG GYE LPB VVI ASU COR MDZ USH PUQ CUZ PBM GEO`,
+    'Europe and Russia': `
+        LHR LGW MAN EDI DUB CDG ORY NCE LYS AMS FRA MUC BER DUS HAM ZRH GVA VIE BRU CPH ARN OSL HEL KEF MAD BCN
+        LIS OPO FCO MXP VCE ATH IST SAW WAW PRG BUD OTP SVO DME LED KBP
+        BHX GLA BFS STN SNN ORK MRS TLS BOD NTE BSL STR CGN LEJ NAP BLQ FLR PMO CTA CAG TRN AGP PMI VLC SVQ BIO
+        LPA TFS FAO FNC PDL SKG HER BEG ZAG SOF SKP TIA SJJ LJU RIX TLL VNO BGO TRD TOS GOT KRK GDN MSQ KIV
+        VKO SVX OVB VVO KGD AER KZN MLA LUX LCA`,
+    'Middle East and Central Asia': `
+        DXB AUH DOH RUH JED KWI BAH MCT AMM TLV BEY ALA TAS
+        SHJ DMM MED IKA MHD BGW EBL KBL NQZ FRU DYU ASB TBS EVN GYD`,
+    'Africa': `
+        CAI CMN ALG TUN LOS ABV ACC ADD NBO JNB CPT DUR DAR EBB KGL LUN HRE MRU TNR
+        DSS ABJ DLA OUA BKO FIH LBV MPM SEZ JRO ZNZ WDH VFA RAK TIP KRT SSH HRG RUN ORN CKY NSI LLW GBE MGQ JIB ASM`,
+    'South Asia': `
+        DEL BOM BLR MAA CCU HYD CMB DAC KTM ISB KHI LHE
+        AMD COK GOI JAI LKO PNQ TRV GAU ATQ PEW CGP MLE`,
+    'East Asia': `
+        PEK PKX PVG SHA CAN SZX CTU HKG TPE ICN GMP NRT HND KIX FUK CTS OKA
+        XIY CKG KMG HGH NKG WUH TAO XMN TSN URC HAK SYX LXA CSX CGO SHE DLC HRB MFM KHH UBN
+        NGO ITM HIJ SDJ KOJ PUS CJU`,
+    'Southeast Asia': `
+        MNL CEB BKK DMK HKT SGN HAN KUL SIN CGK DPS SUB RGN VTE
+        KTI SAI CNX KBV USM DAD CXR PQC PEN BKI KCH LGK BWN UPG KNO LOP DVO CRK LPQ MDL`,
+    'Oceania': `
+        SYD MEL BNE PER ADL AKL WLG CHC NAN PPT NOU
+        CNS OOL CBR DRW HBA ZQN POM APW VLI GUM RAR`,
+};
+const MAJOR_AIRPORT_CODES = new Set(Object.values(MAJOR_AIRPORTS_BY_REGION).join(' ').trim().split(/\s+/));
 
 // Country (ISO 2-letter code) to continent, used by the continent clues
 const CONTINENT_CODES = {
@@ -196,6 +223,19 @@ const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-we
 // Shifts a longitude by multiples of 360 so it's the nearest copy to refLng (keeps lines on the short side of the map)
 function unwrapLng(refLng, lng) {
     return refLng + ((((lng - refLng + 540) % 360) + 360) % 360) - 180;
+}
+
+// The point you reach by travelling distM metres from (lat, lon) on a compass bearing
+function destinationPoint(lat, lon, bearing, distM) {
+    const R = 6371000;
+    const t = Math.PI / 180;
+    const d = distM / R;
+    const b = bearing * t;
+    const la = lat * t;
+    const lo = lon * t;
+    const la2 = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(la2));
+    return [la2 / t, unwrapLng(lon, lo2 / t)];
 }
 
 // Which side of a meridian a longitude is on: true = the east side (the 180 degrees heading east from the line)
@@ -430,7 +470,7 @@ function pickRound() {
             r = Math.round((minR + Math.random() * (maxR - minR)) / 100000) * 100000; // nearest 100 km
         }
 
-        const needed = SETTINGS.rangeMode === 'nearest' ? SETTINGS.nearestCount : 3;
+        const needed = SETTINGS.rangeMode === 'nearest' ? SETTINGS.nearestCount : SETTINGS.minCandidates;
         if (candidatesFor(s, r).length >= needed) return { start: s, radius: r };
     }
     return { start: pool.at(0), radius: maxR };
@@ -457,10 +497,10 @@ const singleWorldBounds = new Array(
     { lat: 85.0511, lng: 280 }
   );
 
-// 2. Lock the map to those bounds. With a hidden start, open on a world view so the start isn't given away.
+// 2. Lock the map to those bounds. It opens on the take-off airport, then zooms to fit the range circle.
 const map = new LeafletMap('map', {
-    center: SETTINGS.startHidden ? [25, 10] : [randomAirport.lat, randomAirport.lon],
-    zoom: SETTINGS.startHidden ? 2 : 3,
+    center: [randomAirport.lat, randomAirport.lon],
+    zoom: 3,
     minZoom: 2, // Prevents zooming out so far that grey margins appear around the map
     maxBounds: singleWorldBounds,
     maxBoundsViscosity: 1.0, // 1.0 creates a hard wall so the user cannot drag past the edge
@@ -517,7 +557,8 @@ const howto = document.getElementById('howto');
 const clueMenu = document.getElementById('clue-menu');
 const bottomBar = document.getElementById('bottom-bar');
 const picker = document.getElementById('picker');
-let cancelPicker = null; // set while the line picker is open
+let cancelPicker = null;  // set while the line picker is open
+let introPending = false; // true while the round's opening animation is waiting for the how-to popup to close
 
 if (SETTINGS.guessMode === 'free') {
     document.getElementById('howto-pick').innerHTML =
@@ -535,6 +576,10 @@ function openHowTo() {
 function closeHowTo() {
     howto.hidden = true;
     try { localStorage.setItem(HOWTO_KEY, '1'); } catch { /* storage unavailable, popup just shows again next time */ }
+    if (introPending) {
+        introPending = false;
+        startRound();
+    }
 }
 function closeClueMenu() {
     clueMenu.hidden = true;
@@ -603,11 +648,10 @@ function revealStartMarker() {
             popupOptions()
         );
 }
-if (!SETTINGS.startHidden) revealStartMarker();
 
 let areaLayers = [];
 
-// Reveals the start airport and the range, with an expanding animation.
+// Shows the take-off airport and the range circle, with an expanding animation.
 // fitView = zoom the map to the range first. Returns a promise that resolves when it finishes.
 async function area(fitView = true){
     if (areaLayers.length) return;
@@ -673,7 +717,7 @@ function drawGuideLine(points, dashed = false) {
 const previewLayers = [];
 let previewColors = null; // airport -> colour while the picker is open
 let picking = false;      // true while the line picker is open (guessing is paused)
-let pickerClick = null;   // set while a slider is open: clicking the map moves the line
+let pickerClick = null;   // set while a slider picker is open: clicking or dragging on the map moves the line
 
 function previewRect(south, west, north, east, colour) {
     previewLayers.push(new Polygon([[south, west], [north, west], [north, east], [south, east]], {
@@ -849,21 +893,30 @@ function applyKeep(keep) {
 }
 
 // ===== LINE PICKER =====
-// A panel where you slide a line (or tap a continent), see both sides tinted and labelled on the map with a
+// A panel where you drag a line on the map (or tap a continent), see both sides tinted and labelled with a
 // count of the airports on each side, and then press Ask. Resolves with the chosen value, or null if cancelled.
 //   mode 'slider': min, max, step, start, valueLabel(v), fromLatLng(latlng)
 //   mode 'chips':  options [{ label, value }]
 //   all:           title, hint, cost, inA(airport, value), sideLabels(value) -> [labelA, labelB], draw(value)
-//   on-map labels: axis ('lat' | 'lng'), mapLabels [textA, textB]
-function placeSideLabels(cfg, value) {
-    const wrap = document.getElementById('side-labels');
-    if (!cfg.axis || value === null) { wrap.hidden = true; return; }
-    wrap.hidden = false;
+//   on-map extras: axis ('lat' | 'lng'), mapLabels [textA, textB]
+function placeOverlays(cfg, value) {
+    const labels = document.getElementById('side-labels');
+    const handles = document.getElementById('line-handles');
+    if (!cfg.axis || value === null) {
+        labels.hidden = true;
+        handles.hidden = true;
+        return;
+    }
+    labels.hidden = false;
+    handles.hidden = false;
 
     const elA = document.getElementById('side-label-a');
     const elB = document.getElementById('side-label-b');
     elA.textContent = cfg.mapLabels[0];
     elB.textContent = cfg.mapLabels[1];
+
+    const gripMain = document.getElementById('grip-main');
+    const gripOpp = document.getElementById('grip-opposite');
 
     const size = map.getSize();
     const centre = map.getCenter();
@@ -872,23 +925,67 @@ function placeSideLabels(cfg, value) {
     const put = (el, x, y) => { el.style.left = `${x}px`; el.style.top = `${y}px`; };
 
     if (cfg.axis === 'lat') {
-        // One label above the line (north) and one below it (south)
+        // One label above the line (north) and one below it (south), and a handle on the line
         const y = map.latLngToContainerPoint([value, centre.lng]).y;
         const x = clamp(size.x * 0.62, 120, size.x - 120);
-        const yA = clamp(y - 26, 70, size.y - reserve - 40);
-        const yB = Math.max(clamp(y + 26, 110, size.y - reserve), yA + 44);
+        const yA = clamp(y - 30, 70, size.y - reserve - 40);
+        const yB = Math.max(clamp(y + 30, 110, size.y - reserve), yA + 44);
         put(elA, x, yA);
         put(elB, x, yB);
+
+        gripMain.className = 'line-grip h';
+        gripMain.style.cssText = `top:${y}px`;
+        gripMain.firstElementChild.textContent = '⇕';
+        gripMain.firstElementChild.style.left = `${clamp(size.x * 0.4, 130, size.x - 90)}px`;
+        gripOpp.hidden = true;
     } else {
-        // One label to the right of the line (east) and one to the left (west)
+        // One label to the right of the line (east) and one to the left (west), and handles on both lines
         const x = map.latLngToContainerPoint([centre.lat, unwrapLng(centre.lng, value)]).x;
         const y = clamp(size.y * 0.4, 80, size.y - reserve - 20);
-        const xA = clamp(x + 80, 90, size.x - 90);
-        const xB = Math.min(clamp(x - 80, 90, size.x - 90), xA - 160);
+        const xA = clamp(x + 85, 90, size.x - 90);
+        const xB = Math.min(clamp(x - 85, 90, size.x - 90), xA - 170);
         put(elA, xA, y);
         put(elB, xB, y);
+
+        const pillY = clamp(size.y * 0.62, 120, size.y - reserve - 30);
+        gripMain.className = 'line-grip v';
+        gripMain.style.cssText = `left:${x}px`;
+        gripMain.firstElementChild.textContent = '⇔';
+        gripMain.firstElementChild.style.top = `${pillY}px`;
+
+        const xOpp = map.latLngToContainerPoint([centre.lat, unwrapLng(centre.lng, value + 180)]).x;
+        gripOpp.hidden = false;
+        gripOpp.className = 'line-grip v';
+        gripOpp.style.cssText = `left:${xOpp}px`;
+        gripOpp.firstElementChild.textContent = '⇔';
+        gripOpp.firstElementChild.style.top = `${pillY}px`;
     }
 }
+
+// Dragging a handle moves the line (the opposite line of a longitude pair is offset by 180 degrees)
+function bindGrip(el, lngOffset = 0) {
+    let dragging = false;
+    el.addEventListener('pointerdown', (e) => {
+        if (!pickerClick) return;
+        dragging = true;
+        el.setPointerCapture(e.pointerId);
+        e.preventDefault();
+    });
+    el.addEventListener('pointermove', (e) => {
+        if (!dragging || !pickerClick) return;
+        const r = map.getContainer().getBoundingClientRect();
+        const ll = map.containerPointToLatLng([e.clientX - r.left, e.clientY - r.top]);
+        pickerClick({ lat: ll.lat, lng: ll.lng - lngOffset });
+    });
+    const stop = (e) => {
+        dragging = false;
+        if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId);
+    };
+    el.addEventListener('pointerup', stop);
+    el.addEventListener('pointercancel', stop);
+}
+bindGrip(document.getElementById('grip-main'));
+bindGrip(document.getElementById('grip-opposite'), 180);
 
 function openPicker(cfg) {
     return new Promise((resolve) => {
@@ -910,12 +1007,13 @@ function openPicker(cfg) {
         askBtn.textContent = `Ask (−${cfg.cost} pts)`;
 
         let value = cfg.mode === 'slider' ? cfg.start : null;
-        const relayout = () => placeSideLabels(cfg, value);
+        const relayout = () => placeOverlays(cfg, value);
         map.on('move zoom', relayout);
 
         function finish(result) {
             map.off('move zoom', relayout);
             $('side-labels').hidden = true;
+            $('line-handles').hidden = true;
             clearPreview();
             previewColors = null;
             dotFor.forEach((dot, a) => refreshDot(a));
@@ -928,11 +1026,12 @@ function openPicker(cfg) {
         }
 
         function update() {
+            if (!picking) return;
             clearPreview();
-            previewColors = null;
 
             if (value === null) {
                 // Nothing chosen yet (continents)
+                previewColors = null;
                 $('picker-a-label').textContent = '';
                 $('picker-a-count').textContent = '';
                 $('picker-b-label').textContent = '';
@@ -942,20 +1041,25 @@ function openPicker(cfg) {
                 $('picker-note').textContent = 'Tap an option to see how it splits the airports that are still possible.';
                 askBtn.disabled = true;
                 dotFor.forEach((dot, a) => refreshDot(a));
-                placeSideLabels(cfg, null);
+                placeOverlays(cfg, null);
                 return;
             }
 
             cfg.draw?.(value);
 
-            previewColors = new Map();
+            // Colour each remaining airport by side, only touching the dots whose side changed
+            const before = previewColors;
+            const after = new Map();
             let countA = 0;
             let countB = 0;
             for (const a of remaining) {
-                if (cfg.inA(a, value)) { previewColors.set(a, SIDE_A); countA++; }
-                else { previewColors.set(a, SIDE_B); countB++; }
+                if (cfg.inA(a, value)) { after.set(a, SIDE_A); countA++; }
+                else { after.set(a, SIDE_B); countB++; }
             }
-            dotFor.forEach((dot, a) => refreshDot(a));
+            previewColors = after;
+            for (const a of remaining) {
+                if (before?.get(a) !== after.get(a)) refreshDot(a);
+            }
 
             const [labelA, labelB] = cfg.sideLabels(value);
             const total = Math.max(1, countA + countB);
@@ -973,8 +1077,16 @@ function openPicker(cfg) {
                 ? 'Every remaining airport is on the same side, so this would rule nothing out.'
                 : `If the airport is "${labelA}" you rule out ${plural(countB)}. If it is "${labelB}" you rule out ${plural(countA)}.`;
             askBtn.disabled = false;
-            placeSideLabels(cfg, value);
+            placeOverlays(cfg, value);
         }
+
+        // Dragging fires lots of events, so redraw at most once per frame
+        let queued = false;
+        const scheduleUpdate = () => {
+            if (queued) return;
+            queued = true;
+            requestAnimationFrame(() => { queued = false; update(); });
+        };
 
         if (cfg.mode === 'slider') {
             $('picker-slider').hidden = false;
@@ -983,12 +1095,12 @@ function openPicker(cfg) {
             range.max = cfg.max;
             range.step = cfg.step;
             range.value = value;
-            range.oninput = () => { value = Number(range.value); update(); };
-            // Clicking the map moves the line there
+            range.oninput = () => { value = Number(range.value); scheduleUpdate(); };
+            // Clicking the map or dragging a handle moves the line
             pickerClick = (latlng) => {
                 value = Math.max(cfg.min, Math.min(cfg.max, cfg.fromLatLng(latlng)));
                 range.value = value;
-                update();
+                scheduleUpdate();
             };
         } else {
             $('picker-slider').hidden = true;
@@ -1016,11 +1128,10 @@ function openPicker(cfg) {
 }
 
 // ===== CLUES =====
-// Each clue: id, label, category ('area' | 'facts'), cost (points), desc (shown in the menu),
-// optional tag, optional needsPin, and run(). run() returns { answer, keep } (keep says which airports are
-// still possible), or null if the player cancelled, or { blocked: 'message' } if it can't be used right now.
+// Each clue: id, label, category ('area' | 'facts'), cost (points), desc (shown in the menu), optional tag,
+// and run(). run() returns { answer, keep } (keep says which airports are still possible), or null if the
+// player cancelled, or { blocked: 'message' } if it can't be used right now.
 // There is no randomness in any clue: the same question always gives the same truthful answer.
-// needsStart: true means the clue only makes sense when the start airport isn't hidden.
 const startLL = [randomAirport.lat, randomAirport.lon];
 const destLL = [destinationAirport.lat, destinationAirport.lon];
 const destDistance = distanceM(...startLL, ...destLL);
@@ -1040,19 +1151,22 @@ const letterCount = (text) => text.replace(/[^\p{L}]/gu, '').length;
 const COSTS = { latitude: 150, longitude: 150, isIn: 150 };
 const CONTINENT_OPTIONS = Object.keys(CONTINENT_CODES).map((c) => ({ label: c, value: c }));
 
+// Outline of the compass wedge that starts at the take-off airport (used by the direction clue)
+function wedgeRing(sector) {
+    const reach = radius * 1.1;
+    const b1 = sector * 45 - 22.5;
+    const b2 = sector * 45 + 22.5;
+    const along = (bearing, i, n) => destinationPoint(startLL[0], startLL[1], bearing, (reach * i) / n);
+
+    const ring = [];
+    for (let i = 0; i <= 6; i++) ring.push(along(b1, i, 6));                                  // out along the first edge
+    for (let i = 1; i <= 12; i++) ring.push(destinationPoint(startLL[0], startLL[1], b1 + ((b2 - b1) * i) / 12, reach)); // around the arc
+    for (let i = 5; i >= 0; i--) ring.push(along(b2, i, 6));                                  // back along the second edge
+    return ring;
+}
+
 const QUESTIONS = [
     // ===== area: where on the map =====
-    {
-        id: 'range', label: 'Take-off & range', category: 'area', cost: 700,
-        desc: 'Reveals where the jet took off and how far it could fly. Airports out of reach fade.',
-        run: () => {
-            area();
-            return {
-                answer: `Took off from ${randomAirport.city} (${randomAirport.iata}), range ${kmText(radius)} km`,
-                keep: (a) => candidateSet.has(a),
-            };
-        },
-    },
     {
         id: 'continent', label: 'Which continent?', category: 'area', cost: 400,
         desc: 'Tells you the continent the airport is on.',
@@ -1062,45 +1176,13 @@ const QUESTIONS = [
         },
     },
     {
-        id: 'pinCheck', label: 'Pin check', category: 'area', cost: 250, tag: 'uses your pin', needsPin: true,
-        desc: `Tells you whether the airport is within ${SETTINGS.probeRadiusKm.toLocaleString()} km of your current pin, and draws the ring.`,
-        run: () => {
-            if (!userPin) {
-                return { blocked: SETTINGS.guessMode === 'airports'
-                    ? 'Pick an airport first, then use Pin check.'
-                    : 'Place a pin first, then use Pin check.' };
-            }
-            const c = userPin.getLatLng();
-            const centre = [c.lat, c.lng];
-            const R = SETTINGS.probeRadiusKm * 1000;
-            const within = distanceM(c.lat, c.lng, destinationAirport.lat, destinationAirport.lon) <= R;
-
-            clueLayers.push(new Circle(centre, {
-                color: START, weight: 2, dashArray: '6 6', fillOpacity: 0, interactive: false, radius: R
-            }).addTo(map));
-            if (within) {
-                clueLayers.push(createInvertedCircle(map, centre, R)); // shade everything outside the ring
-            } else {
-                clueLayers.push(new Circle(centre, {
-                    stroke: false, fillColor: ACCENT, fillOpacity: SETTINGS.shadeOpacity, interactive: false, radius: R
-                }).addTo(map)); // shade the inside of the ring
-            }
-
-            const where = guessedAirport ? guessedAirport.city : 'your pin';
-            return {
-                answer: `${within ? 'Within' : 'Farther than'} ${kmText(R)} km of ${where}`,
-                keep: (a) => (distanceM(c.lat, c.lng, a.lat, a.lon) <= R) === within,
-            };
-        },
-    },
-    {
-        id: 'latitude', label: 'North or South?', category: 'area', cost: COSTS.latitude, tag: 'slide a line',
-        desc: 'Slide a line of latitude across the map. The map colours the north and south sides so you can see what each would rule out, then you learn which side the airport is on.',
+        id: 'latitude', label: 'North or South?', category: 'area', cost: COSTS.latitude, tag: 'drag a line',
+        desc: 'Drag a line of latitude across the map. The map colours the north and south sides so you can see what each would rule out, then you learn which side the airport is on.',
         run: async () => {
             const v = await openPicker({
-                title: 'Is the airport north or south of the line? Slide the line (or click the map) to choose it.',
+                title: 'Is the airport north or south of the line? Drag the line on the map to choose it.',
                 cost: COSTS.latitude,
-                mode: 'slider', min: -55, max: 70, step: 0.1, start: 0,
+                mode: 'slider', min: -55, max: 70, step: 0.1, start: Math.round(randomAirport.lat),
                 valueLabel: fmtLat,
                 fromLatLng: (ll) => Math.round(ll.lat * 10) / 10,
                 sideLabels: () => ['North', 'South'],
@@ -1126,14 +1208,14 @@ const QUESTIONS = [
         },
     },
     {
-        id: 'longitude', label: 'East or West?', category: 'area', cost: COSTS.longitude, tag: 'slide a line',
-        desc: 'Slide a line of longitude across the map. It splits the world into an east half and a west half, coloured on the map, so you can see what each would rule out.',
+        id: 'longitude', label: 'East or West?', category: 'area', cost: COSTS.longitude, tag: 'drag a line',
+        desc: 'Drag a line of longitude across the map. It splits the world into an east half and a west half, coloured on the map, so you can see what each would rule out.',
         run: async () => {
             const v = await openPicker({
-                title: 'Is the airport in the east half or the west half? Slide the line (or click the map) to choose it.',
-                hint: 'East means everything within 180° going east from the solid line, up to the dashed line. West is the other half.',
+                title: 'Is the airport in the east half or the west half? Drag the line on the map to choose it.',
+                hint: 'East means everything within 180° going east from the solid line, up to the dashed line. West is the other half. You can drag either line.',
                 cost: COSTS.longitude,
-                mode: 'slider', min: -180, max: 179.9, step: 0.1, start: 0,
+                mode: 'slider', min: -180, max: 179.9, step: 0.1, start: Math.round(normLng(randomAirport.lon)),
                 valueLabel: fmtLng,
                 fromLatLng: (ll) => Math.round(normLng(ll.lng) * 10) / 10,
                 sideLabels: () => ['East half', 'West half'],
@@ -1189,11 +1271,20 @@ const QUESTIONS = [
         },
     },
     {
-        // Only available when the start airport isn't hidden
-        id: 'direction', label: 'Which direction?', category: 'area', cost: 350, needsStart: true,
-        desc: 'Which compass direction the airport is from the take-off airport.',
+        id: 'direction', label: 'Which direction?', category: 'area', cost: 350,
+        desc: 'Which of eight compass directions the airport is in from the take-off airport. The map shades everything outside that wedge.',
         run: () => {
             const sector = Math.round(bearingDeg(...startLL, ...destLL) / 45) % 8;
+
+            // Shade everything except the wedge, and mark its two edges
+            const outer = [[-90, -540], [90, -540], [90, 540], [-90, 540]];
+            const ring = wedgeRing(sector);
+            clueLayers.push(new Polygon([outer, ring], {
+                stroke: false, fillColor: ACCENT, fillOpacity: SETTINGS.shadeOpacity, interactive: false
+            }).addTo(map));
+            drawGuideLine(ring.slice(0, 7), true);
+            drawGuideLine(ring.slice(-6).concat([startLL]), true);
+
             return {
                 answer: `To the ${COMPASS[sector]} of the take-off airport`,
                 keep: (a) => a !== randomAirport && Math.round(bearingDeg(...startLL, a.lat, a.lon) / 45) % 8 === sector,
@@ -1201,11 +1292,24 @@ const QUESTIONS = [
         },
     },
     {
-        // Only available when the start airport isn't hidden
-        id: 'nearFar', label: 'Near or far?', category: 'area', cost: 200, needsStart: true,
-        desc: 'Whether the airport is closer or farther from take-off than a halfway distance.',
+        id: 'nearFar', label: 'Near or far?', category: 'area', cost: 200,
+        desc: 'Whether the airport is nearer to or farther from the take-off airport than a halfway distance. The map draws that ring and shades the side that is ruled out.',
         run: () => {
             const farther = destDistance > nearFarThreshold;
+
+            clueLayers.push(new Circle(startLL, {
+                color: '#ffffff', weight: 2, dashArray: '6 6', fillOpacity: 0, interactive: false, radius: nearFarThreshold
+            }).addTo(map));
+            if (farther) {
+                // The airport is outside the ring, so shade the inside
+                clueLayers.push(new Circle(startLL, {
+                    stroke: false, fillColor: ACCENT, fillOpacity: SETTINGS.shadeOpacity, interactive: false, radius: nearFarThreshold
+                }).addTo(map));
+            } else {
+                // The airport is inside the ring, so shade the outside
+                clueLayers.push(createInvertedCircle(map, startLL, nearFarThreshold));
+            }
+
             return {
                 answer: `${farther ? 'Farther' : 'Closer'} than ${kmText(nearFarThreshold)} km from take-off`,
                 keep: (a) => (distanceM(...startLL, a.lat, a.lon) > nearFarThreshold) === farther,
@@ -1277,22 +1381,7 @@ const QUESTIONS = [
             };
         },
     },
-    {
-        // Only available when the start airport isn't hidden
-        id: 'sameCountry', label: 'Same country?', category: 'facts', cost: 250, needsStart: true,
-        desc: 'Whether the airport is in the same country as the take-off airport.',
-        run: () => {
-            const same = destinationAirport.country === randomAirport.country;
-            return {
-                answer: same ? 'Yes, the same country as the take-off airport' : 'No, a different country from the take-off airport',
-                keep: (a) => (a.country === randomAirport.country) === same,
-            };
-        },
-    },
 ];
-
-// Clues that make sense in this game (the start-dependent ones are left out while the start is hidden)
-const AVAILABLE = QUESTIONS.filter((q) => !(q.needsStart && SETTINGS.startHidden));
 
 const GROUPS = [
     { category: 'area', title: 'Where it is' },
@@ -1303,13 +1392,29 @@ const GROUPS = [
 const cluesUsed = [];
 const usedIds = new Set();
 const totalCost = () => cluesUsed.reduce((sum, c) => sum + c.cost, 0);
-let busy = false; // true while a clue is running (for example while the line picker is open)
+let busy = false; // true while a clue is running (while a picker is open, or while the answer card is showing)
 
-function renderClues() {
+// Rebuilds the Clues panel. With pendingLast, the newest clue stays invisible until its card has flown in.
+// Returns the newest clue's list item.
+function renderClues(pendingLast = false) {
     const list = document.getElementById('clue-list');
     list.replaceChildren();
-    cluesUsed.forEach((c) => {
+
+    // The free information every round starts with
+    const given = document.createElement('li');
+    given.className = 'given';
+    const givenLabel = document.createElement('span');
+    givenLabel.className = 'q';
+    givenLabel.textContent = 'Given: ';
+    const givenText = document.createElement('b');
+    givenText.textContent = `Took off from ${randomAirport.city} (${randomAirport.iata}), range ${kmText(radius)} km`;
+    given.append(givenLabel, givenText);
+    list.append(given);
+
+    let lastLi = null;
+    cluesUsed.forEach((c, i) => {
         const li = document.createElement('li');
+        if (pendingLast && i === cluesUsed.length - 1) li.className = 'pending';
         const q = document.createElement('span');
         q.className = 'q';
         q.textContent = `${c.label}: `;
@@ -1317,12 +1422,60 @@ function renderClues() {
         a.textContent = c.answer;
         li.append(q, a);
         list.append(li);
+        lastLi = li;
     });
-    document.getElementById('clue-cost').textContent = `−${totalCost().toLocaleString()} pts`;
+
+    document.getElementById('clue-cost').textContent = totalCost() > 0 ? `−${totalCost().toLocaleString()} pts` : '';
     document.getElementById('clue-left').textContent = SETTINGS.guessMode === 'airports'
         ? `${remaining.size} airport${remaining.size === 1 ? '' : 's'} still possible`
         : '';
-    document.getElementById('clues-panel').hidden = cluesUsed.length === 0;
+    document.getElementById('clues-panel').hidden = false;
+    return lastLi;
+}
+
+// A clue's answer pops up in the middle of the screen, then shrinks and flies to its place in the Clues panel
+async function showClueCard(clue, li) {
+    if (SPEED <= 0 || roundOver) return;
+    const pop = document.getElementById('clue-pop');
+    pop.querySelector('.pop-label').textContent = clue.label;
+    pop.querySelector('.pop-answer').textContent = clue.answer;
+    pop.querySelector('.pop-cost').textContent = clue.cost ? `−${clue.cost} pts` : '';
+    pop.hidden = false;
+
+    const base = 'translate(-50%, -50%)';
+    try {
+        // Pop in
+        await pop.animate(
+            [{ transform: `${base} scale(0.7)`, opacity: 0 }, { transform: `${base} scale(1)`, opacity: 1 }],
+            { duration: 280 * SPEED, easing: 'cubic-bezier(0.3, 1.4, 0.5, 1)', fill: 'forwards' }
+        ).finished;
+
+        // Hold for a moment (click the card to skip ahead)
+        await new Promise((resolve) => {
+            const timer = setTimeout(resolve, SETTINGS.clueCardMs * SPEED);
+            pop.onclick = () => { clearTimeout(timer); resolve(); };
+        });
+        pop.onclick = null;
+
+        // Fly to the clue's place in the side panel
+        if (!roundOver) {
+            const from = pop.getBoundingClientRect();
+            const to = li.getBoundingClientRect();
+            const dx = to.left + to.width / 2 - (from.left + from.width / 2);
+            const dy = to.top + to.height / 2 - (from.top + from.height / 2);
+            await pop.animate(
+                [
+                    { transform: `${base} scale(1)`, opacity: 1 },
+                    { transform: `translate(${dx}px, ${dy}px) ${base} scale(0.2)`, opacity: 0 }
+                ],
+                { duration: 550 * SPEED, easing: 'ease-in', fill: 'forwards' }
+            ).finished;
+        }
+    } catch { /* animation was cancelled, nothing to do */ }
+
+    pop.onclick = null;
+    pop.getAnimations().forEach((a) => a.cancel());
+    pop.hidden = true;
 }
 
 // Updates the text under the buttons and unlocks Submit when the player is allowed to submit
@@ -1336,11 +1489,11 @@ function updateHint() {
 
     let text = need.length
         ? `To submit: ${need.join(' and ')}.`
-        : `Clues cost ${totalCost().toLocaleString()} pts, so your best possible score is ${(SETTINGS.maxScore - totalCost()).toLocaleString()}.`;
+        : `Best possible score right now: ${(SETTINGS.maxScore - totalCost()).toLocaleString()}. Each clue you buy lowers it.`;
     if (lastAirport) text += " Only one airport is still possible: the one that isn't faded.";
 
     document.getElementById('hint').textContent = text;
-    submitBtn.disabled = need.length > 0 || roundOver;
+    submitBtn.disabled = need.length > 0 || roundOver || busy;
 }
 
 // Shows a message under the buttons for a moment
@@ -1361,13 +1514,20 @@ async function useClue(q) {
 
         usedIds.add(q.id);
         if (result.keep) applyKeep(result.keep);
-        cluesUsed.push({ id: q.id, label: q.label, answer: result.answer, cost: q.cost });
-        renderClues();
+        const clue = { id: q.id, label: q.label, answer: result.answer, cost: q.cost };
+        cluesUsed.push(clue);
+
+        const li = renderClues(true);
         updateHint();
+        li.scrollIntoView?.({ block: 'nearest' });
+        await showClueCard(clue, li);
+        li.classList.remove('pending');
+        li.classList.add('flash');
     } catch (err) {
         console.error(err);
     } finally {
         busy = false;
+        updateHint();
     }
 }
 
@@ -1377,7 +1537,7 @@ function buildClueMenu() {
     list.replaceChildren();
 
     for (const group of GROUPS) {
-        const items = AVAILABLE.filter((q) => q.category === group.category);
+        const items = QUESTIONS.filter((q) => q.category === group.category);
         if (!items.length) continue;
 
         const section = document.createElement('div');
@@ -1388,12 +1548,11 @@ function buildClueMenu() {
 
         items.forEach((q) => {
             const used = usedIds.has(q.id);
-            const needsPin = q.needsPin && !userPin;
 
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'clue-item';
-            btn.disabled = used || needsPin || roundOver;
+            btn.disabled = used || roundOver;
 
             const text = document.createElement('span');
             const name = document.createElement('span');
@@ -1407,9 +1566,7 @@ function buildClueMenu() {
             }
             const desc = document.createElement('span');
             desc.className = 'desc';
-            desc.textContent = needsPin
-                ? `${q.desc} (Pick ${SETTINGS.guessMode === 'airports' ? 'an airport' : 'a spot'} first.)`
-                : q.desc;
+            desc.textContent = q.desc;
             text.append(name, desc);
 
             const cost = document.createElement('span');
@@ -1433,8 +1590,6 @@ document.getElementById('clueBtn').addEventListener('click', () => {
     buildClueMenu();
     clueMenu.hidden = false;
 });
-
-updateHint();
 
 // ===== FLIGHT LINES =====
 // Draws a curved line that grows from `from` to `to`. With withPlane, a plane flies along the tip.
@@ -1544,9 +1699,9 @@ function showRank(rank, index) {
     }));
 }
 
-// Submit the guess: zoom out, show the take-off airport, show the lines, fly the plane, then show the result and score
+// Submit the guess: zoom out, show the lines, fly the plane, then show the result, score and rank
 async function submitGuess() {
-    if (!userPin || roundOver || cluesUsed.length < SETTINGS.minClues) return;
+    if (!userPin || roundOver || busy || cluesUsed.length < SETTINGS.minClues) return;
     roundOver = true;
     submitBtn.disabled = true;
     document.getElementById('clueBtn').disabled = true;
@@ -1580,9 +1735,8 @@ async function submitGuess() {
     await Promise.race([moved, wait(1500)]);
     await wait(200);
 
-    // 2. Show the take-off airport (the range circle is only drawn if the player had already revealed it)
+    // 2. Make sure the take-off airport is showing (it normally already is)
     revealStartMarker();
-    await wait(500);
 
     // 3. Red line from the start to your guess (skipped if you picked the right airport)
     if (!exact) await drawArc(start, guess, ACCENT, SETTINGS.redLineMs);
@@ -1622,3 +1776,15 @@ function newGame() {
     location.reload();
 }
 window.newGame = newGame;
+
+// ===== START OF THE ROUND =====
+// Shows the take-off airport and the range circle, and fades every airport the jet couldn't have reached.
+function startRound() {
+    applyKeep((a) => candidateSet.has(a));
+    renderClues();
+    updateHint();
+    area();
+}
+
+if (howto.hidden) startRound();
+else introPending = true; // starts as soon as the how-to popup is closed

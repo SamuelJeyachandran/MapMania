@@ -18,7 +18,7 @@
 			--text-dim:      #8f9bb8;
 			--accent:        #ff5a5f;                 /* range circle, guess pin, red line, buttons */
 			--correct:       #3ddc97;                 /* the real destination and green line */
-			--start:         #7aa7ff;                 /* the take-off airport pin and pin-check ring */
+			--start:         #7aa7ff;                 /* the take-off airport pin */
 			--side-a:        #4da3ff;                 /* line picker: first side (north / east / chosen continent) */
 			--side-b:        #ff9f43;                 /* line picker: other side */
 			--accent-text:   #ffffff;
@@ -141,8 +141,15 @@
 			font-size: 0.85rem;
 			line-height: 1.35;
 		}
-		#clue-list li { padding: 5px 0; border-top: 1px solid var(--panel-border); }
+		#clue-list li { padding: 5px 4px; border-top: 1px solid var(--panel-border); border-radius: 6px; }
 		#clue-list li:first-child { border-top: none; }
+		#clue-list li.given b { color: var(--start); }
+		#clue-list li.pending { opacity: 0; }
+		#clue-list li.flash { animation: clueFlash 1.4s ease-out; }
+		@keyframes clueFlash {
+			from { background: rgba(255, 255, 255, 0.28); }
+			to   { background: transparent; }
+		}
 		#clue-list .q { color: var(--text-dim); }
 		#clue-list b { color: var(--text); }
 		#clue-left {
@@ -151,6 +158,43 @@
 			border-top: 1px solid var(--panel-border);
 			font-size: 0.78rem;
 			color: var(--correct);
+		}
+
+		/* Clue answer card: pops up in the middle, then flies to the Clues panel */
+		#clue-pop {
+			position: fixed;
+			left: 50%;
+			top: 38%;
+			z-index: 1500;
+			transform: translate(-50%, -50%);
+			width: min(420px, calc(100vw - 40px));
+			box-sizing: border-box;
+			padding: 18px 22px;
+			text-align: center;
+			background: rgba(15, 22, 41, 0.94);
+			border: 1px solid var(--panel-border);
+			border-radius: var(--radius);
+			box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+			backdrop-filter: blur(var(--blur));
+			-webkit-backdrop-filter: blur(var(--blur));
+			cursor: pointer;
+		}
+		#clue-pop .pop-label {
+			font-size: 0.75rem;
+			text-transform: uppercase;
+			letter-spacing: 0.1em;
+			color: var(--text-dim);
+		}
+		#clue-pop .pop-answer {
+			margin: 6px 0;
+			font-size: 1.5rem;
+			font-weight: 800;
+			line-height: 1.25;
+		}
+		#clue-pop .pop-cost {
+			font-size: 0.9rem;
+			font-weight: 700;
+			color: var(--accent);
 		}
 
 		/* Bottom bar: buttons while playing, result when the round ends */
@@ -299,16 +343,21 @@
 		}
 		.chip:hover { background: rgba(255, 255, 255, 0.18); }
 		.chip.selected { background: var(--side-a); border-color: var(--side-a); color: #0b1020; }
-		#picker-slider { margin: 8px 0 10px; }
-		#picker-range {
-			width: 100%;
-			margin: 4px 0;
-			accent-color: var(--accent);
-		}
+		#picker-slider { margin: 6px 0 10px; }
 		#picker-value {
 			text-align: center;
 			font-size: 1.15rem;
 			font-weight: 700;
+		}
+		#picker-range {
+			width: 100%;
+			margin: 4px 0 0;
+			accent-color: var(--accent);
+		}
+		#picker-range-note {
+			text-align: center;
+			font-size: 0.72rem;
+			color: var(--text-dim);
 		}
 		#picker-bar {
 			display: flex;
@@ -381,6 +430,40 @@
 		}
 		#side-label-a { background: var(--side-a); }
 		#side-label-b { background: var(--side-b); }
+
+		/* Draggable handles on the line while you pick it */
+		#line-handles {
+			position: fixed;
+			inset: 0;
+			z-index: 950;
+			pointer-events: none;
+		}
+		.line-grip {
+			position: absolute;
+			pointer-events: auto;
+			touch-action: none;
+		}
+		.line-grip.h { left: 0; right: 0; height: 40px; margin-top: -20px; cursor: ns-resize; }
+		.line-grip.v { top: 0; bottom: 0; width: 40px; margin-left: -20px; cursor: ew-resize; }
+		.grip-pill {
+			position: absolute;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			width: 50px;
+			height: 26px;
+			transform: translate(-50%, -50%);
+			font-size: 0.95rem;
+			font-weight: 800;
+			color: #0b1020;
+			background: #ffffff;
+			border-radius: 999px;
+			box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+			pointer-events: none;
+		}
+		.line-grip.h .grip-pill { top: 50%; }
+		.line-grip.v .grip-pill { left: 50%; }
+		#grip-opposite .grip-pill { opacity: 0.8; }
 
 		/* Map switch (top right) */
 		#map-toggle {
@@ -583,6 +666,7 @@
 		@media (prefers-reduced-motion: reduce) {
 			.pin-drop { animation: none; }
 			.rank.show { animation: none; }
+			#clue-list li.flash { animation: none; }
 		}
 
 		/* Phones */
@@ -615,6 +699,9 @@
 			.result-actions { width: 100%; }
 			.result-actions .btn { flex: 1; }
 
+			#clue-pop .pop-answer { font-size: 1.25rem; }
+			.line-grip.h { height: 48px; margin-top: -24px; }
+			.line-grip.v { width: 48px; margin-left: -24px; }
 			.side-label { font-size: 0.75rem; padding: 5px 10px; }
 			.leaflet-control-zoom { display: none; } /* pinch to zoom instead */
 			.modal { padding: 18px; }
@@ -630,10 +717,16 @@
 		<div class="side-label" id="side-label-b"></div>
 	</div>
 
+	<!-- Draggable handles on the line while the line picker is open -->
+	<div id="line-handles" hidden>
+		<div class="line-grip" id="grip-main"><span class="grip-pill"></span></div>
+		<div class="line-grip" id="grip-opposite"><span class="grip-pill"></span></div>
+	</div>
+
 	<div id="left-col">
 		<div id="title-panel" class="panel">
 			<h1>Map<span>Mania</span></h1>
-			<p>A private jet took off from a hidden airport and landed at another one. Buy clues (each one costs points) to rule airports out, pick where you think it landed, then press <b>Submit guess</b>.</p>
+			<p>A private jet took off from the blue pin and landed at another airport somewhere inside the circle. Buy clues (each one costs points) to rule airports out, or just take a guess, then press <b>Submit guess</b>.</p>
 		</div>
 
 		<div id="clues-panel" class="panel" hidden>
@@ -641,6 +734,13 @@
 			<ul id="clue-list"></ul>
 			<div id="clue-left"></div>
 		</div>
+	</div>
+
+	<!-- A clue's answer pops up here, then flies to the Clues panel -->
+	<div id="clue-pop" hidden>
+		<div class="pop-label"></div>
+		<div class="pop-answer"></div>
+		<div class="pop-cost"></div>
 	</div>
 
 	<div id="map-toggle" class="panel">
@@ -678,8 +778,9 @@
 		<div id="picker-hint" hidden></div>
 		<div id="picker-chips" hidden></div>
 		<div id="picker-slider" hidden>
-			<input type="range" id="picker-range" aria-label="Position of the line">
 			<div id="picker-value"></div>
+			<input type="range" id="picker-range" aria-label="Position of the line">
+			<div id="picker-range-note">Fine-tune with the slider, or drag the line on the map</div>
 		</div>
 		<div id="picker-bar"><span id="picker-bar-a"></span><span id="picker-bar-b"></span></div>
 		<div id="picker-sides">
@@ -698,8 +799,8 @@
 		<div class="modal" role="dialog" aria-modal="true" aria-labelledby="howto-title">
 			<h2 id="howto-title">How to play <span>MapMania</span></h2>
 			<ol>
-				<li>A private jet took off from a <b>major airport you can't see</b> and landed at another one. Your job is to work out where.</li>
-				<li>Open <b>Get a clue</b> to see everything you can ask. Every clue is truthful, costs points and rules airports out (they fade on the map). Some let you slide a line across the map first and show what each side would rule out. There is no luck involved. You need at least one clue before you can submit.</li>
+				<li>A private jet took off from the <b>blue pin</b> and landed at another airport somewhere <b>inside the circle</b>. Your job is to work out which one.</li>
+				<li>Open <b>Get a clue</b> to see everything you can ask. Every clue is truthful, costs points and rules airports out (they fade on the map). Some let you drag a line across the map first and show what each side would rule out. There is no luck involved. You can also guess without using any clue.</li>
 				<li id="howto-pick"><b>Click an airport dot</b> on the map to choose where you think it landed. You can change your pick as often as you like.</li>
 				<li>Press <b>Submit guess</b> to watch the jet fly to its real destination. You score up to 5,000 points for how close you were, minus the cost of your clues (never below zero).</li>
 				<li><b>Ranks:</b> <span id="howto-ranks"></span></li>
